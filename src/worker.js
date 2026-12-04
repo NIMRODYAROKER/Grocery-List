@@ -34,6 +34,8 @@ function withSecurityHeaders(res) {
   out.headers.set('x-frame-options', 'DENY');
   out.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
   out.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+  // CSP: הדף טוען קוד, עיצוב ותמונות רק מהאתר עצמו (ופונטים מגוגל)
+  out.headers.set('content-security-policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
   return out;
 }
 const SESSION_DAYS = 60;
@@ -215,7 +217,7 @@ export class GroceryDB extends DurableObject {
         if (ex.done) this.sql.exec('UPDATE items SET done = 0, miss = 0, qty = ? WHERE id = ?', qty, ex.id);
       }
       else if (!ex && this.one('SELECT COUNT(*) AS c FROM items WHERE list_id = ?', lid).c < MAX_ITEMS) this.sql.exec('INSERT INTO items (id, list_id, name, qty, cat, by_user, miss, fixed, done, bought, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        (x.id && /^[\w-]{6,20}$/.test(x.id)) ? x.id : randomId(9), lid, name, qty, cat, (x.by && memberIds.has(+x.by)) ? +x.by : uid, x.miss ? 1 : 0, (x.fixed === false || x.fixed === 0) ? 0 : 1, x.done ? 1 : 0, (x.done && +x.bought > 0) ? Math.min(+x.bought, now) : 0, x.created ? +x.created : now + i);
+        (x.id && /^[\w-]{6,20}$/.test(x.id)) ? x.id : randomId(9), lid, name, qty, cat, (x.by && memberIds.has(+x.by)) ? +x.by : uid, x.miss ? 1 : 0, (x.fixed === false || x.fixed === 0) ? 0 : 1, x.done ? 1 : 0, (x.done && +x.bought > 0) ? Math.min(+x.bought, now) : 0, (+x.created > 0 && +x.created <= now) ? +x.created : now + i);
     });
     this.touch(lid);
   }
