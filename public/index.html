@@ -1028,10 +1028,11 @@ const lastPart = () => { const v = addInput.value, i = Math.max(v.lastIndexOf(',
 function updateSugg(){
   const {part} = lastPart(), q = parseEntry(part).name;
   if(!LIST || !q){ closeSugg(); return; }
-  const key = plain(q.toLowerCase()), onList = new Set(LIST.items.filter(x => !x.done).map(x => x.name));
-  const scored = [];
-  (LIST.history || []).forEach(h => {
-    if(onList.has(h.name)) return;
+  const key = plain(q.toLowerCase()), seen = new Set(), scored = [];
+  // מציעים גם מה שכבר ברשימה עכשיו וגם מה שנקנה בעבר
+  const pool = [...LIST.items.filter(x => !x.done).map(x => ({name: x.name, count: 0})), ...(LIST.history || [])];
+  pool.forEach(h => {
+    if(seen.has(h.name)) return; seen.add(h.name);
     const n = plain(h.name.toLowerCase());
     const pos = n.startsWith(key) ? 0 : n.split(' ').some(w => w.startsWith(key)) ? 1 : n.includes(key) ? 2 : -1;
     if(pos >= 0 && n !== key) scored.push({h, pos});
@@ -1207,7 +1208,7 @@ function toast(msg, undo){
 }
 
 /* ===== עדכון אוטומטי לגרסה החדשה ===== */
-const APP_VERSION = '2026.12.04-1320';   // מתעדכן בכל העלאה; קובץ version.txt באתר מחזיק את הגרסה האחרונה
+const APP_VERSION = '2026.12.04-1335';   // מתעדכן בכל העלאה; קובץ version.txt באתר מחזיק את הגרסה האחרונה
 async function checkUpdate(){
   try{
     const r = await fetch('version.txt?t=' + Date.now(), {cache:'no-store'});
