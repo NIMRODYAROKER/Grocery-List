@@ -224,6 +224,12 @@ label.lbl,span.lbl{display:block;font-weight:700;margin:0 0 7px;font-size:.95rem
 .add-bar input:focus{outline:none}
 .add-bar input::placeholder{color:#97a097}
 .add-bar .btn{min-height:46px;padding:0 16px}
+.sugg{position:absolute;top:calc(100% + 6px);inset-inline:0;list-style:none;margin:0;padding:5px;border-radius:14px;background:#fffdf5;border:1.5px solid var(--line-strong);box-shadow:0 16px 30px -14px rgba(20,28,50,.55);max-height:290px;overflow-y:auto;z-index:25}
+.sugg[hidden]{display:none}
+.sugg li button{display:flex;align-items:center;gap:10px;width:100%;text-align:right;min-height:44px;padding:0 12px;border-radius:10px;font-weight:500;font-size:1.02rem;color:var(--ink)}
+.sugg li button svg{width:16px;height:16px;color:var(--muted)}
+.sugg li button b{font-weight:700;color:var(--accent)}
+.sugg li button:hover,.sugg li button.on{background:var(--accent-soft)}
 .tip{color:var(--muted);font-size:.84rem;margin:7px 4px 0}
 
 /* מחלקות ופריטים: כל פריט הוא שורה בפתק */
@@ -482,9 +488,10 @@ label.lbl,span.lbl{display:block;font-weight:700;margin:0 0 7px;font-size:.95rem
     <div class="add-wrap">
       <div class="add-bar" id="form-add">
         <label for="add-input" class="sr-only">הוספת מוצר</label>
-        <input id="add-input" placeholder="מה צריך לקנות?" enterkeyhint="enter" autocomplete="off">
+        <input id="add-input" placeholder="מה צריך לקנות?" enterkeyhint="enter" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="sugg" aria-expanded="false">
         <button class="btn btn-primary" type="button" data-submit aria-label="הוספה"><svg class="i"><use href="#i-plus"/></svg></button>
       </div>
+      <ul class="sugg" id="sugg" role="listbox" aria-label="הצעות ממוצרים שנקנו בעבר" hidden></ul>
     </div>
     <p class="tip" style="margin-top:-4px;margin-bottom:10px">כותבים ולוחצים Enter. כמה מוצרים בבת אחת? מפרידים בפסיק — "חלב, 3 עגבניות, לחם". לשינוי כמות לוחצים על ×1. קניתם? <b>מושכים את המוצר ימינה</b>.</p>
 
@@ -820,25 +827,18 @@ function renderList(){
   const ln = document.getElementById('list-name');
   if(document.activeElement !== ln) ln.value = g.name || '';
   const active = g.items.filter(x => !x.done).sort((a,b) => catRank(a) - catRank(b));   // מה שצריך לקנות, לפי סדר הסופר
-  const done = g.items.filter(x => x.done).sort((a,b) => (b.bought||0) - (a.bought||0) || (b.created||0) - (a.created||0));   // סומנו "נקנה", האחרון שנקנה למעלה
   const others = g.members.filter(m => m.id !== meId()).map(m => m.name);
   document.getElementById('l-sub').textContent = (others.length ? `משותפת עם ${others.slice(0,3).join(', ')}${others.length>3?' ועוד':''}` : 'רק שלך · לחץ על האנשים כדי לשתף')
     + (active.length ? ` · ${active.length} מוצרים` : '');
   hideFinish();
 
   const body = document.getElementById('list-body');
-  if(!g.items.length){
+  if(!g.items.filter(x => !x.done).length){
     body.innerHTML = `<div class="card empty"><div class="big"><svg class="i"><use href="#i-cart"/></svg></div>
       <h3 style="color:var(--text);margin-bottom:6px">הרשימה ריקה</h3><p>כתוב למעלה מה צריך — המוצרים יסתדרו לבד לפי סדר הסופר.</p></div>`;
     return;
   }
-  let html = '';
-  if(active.length) html += `<ul class="items flat">${active.map(x => itemHTML(x,'main')).join('')}</ul>`;
-  else html += `<div class="card empty" style="margin-top:6px"><div class="big"><svg class="i"><use href="#i-check"/></svg></div>
-      <h3 style="color:var(--text);margin-bottom:6px">הכול נקנה</h3><p>המוצרים מחכים למטה ב"נקנו". כשצריך שוב — "החזרה לרשימה" או לכתוב אותם שוב.</p></div>`;
-  if(done.length) html += `<h4 class="sec-title"><svg class="i"><use href="#i-check"/></svg>נקנו <span>${done.length}</span></h4>
-      <ul class="items flat">${done.map(x => itemHTML(x,'done')).join('')}</ul>`;
-  body.innerHTML = html;
+  body.innerHTML = `<ul class="items flat">${active.map(x => itemHTML(x,'main')).join('')}</ul>`;
 }
 function itemHTML(x, mode){
   const qty = mode === 'done'
@@ -926,10 +926,11 @@ function doAct(act, id){
   const b = {dataset:{act}};
   if(b.dataset.act === 'qty') return openQty(x);
   if(b.dataset.act === 'buy'){
-    x.done = true; x.miss = false; x.bought = Date.now(); if(navigator.vibrate) navigator.vibrate(12); renderList();
-    const prevQty = x.qty;
+    // נקנה: יוצא מהרשימה ונשמר במאגר הנסתר להשלמה אוטומטית
+    LIST.items = LIST.items.filter(i => i !== x); rememberLocal([x]); if(navigator.vibrate) navigator.vibrate(12); renderList();
+    const lid = LIST.id;
     sync(api(`/api/items/${x.id}/buy`, {}));
-    toast(`"${x.name}" נקנה`, () => { x.done = false; x.qty = prevQty; renderList(); sync(api(`/api/items/${x.id}/back`, {}).then(() => api(`/api/items/${x.id}/qty`, {qty: prevQty}))); });
+    toast(`"${x.name}" נקנה`, () => sync(api(`/api/lists/${lid}/restore`, {items:[{...x, done:false, miss:false}]})));
   }
   if(b.dataset.act === 'back'){
     x.done = false; x.miss = false; x.qty = 1; renderList(); toast(`"${x.name}" חזר לרשימה`);
@@ -949,7 +950,7 @@ document.getElementById('btn-finish').onclick = () => {
   const active = LIST.items.filter(x => !x.done), missing = active.filter(x=>x.miss);
   const boughtN = active.filter(x => !x.miss).length;
   openSheet(`<h3 id="sheet-title">לסיים את הקנייה?</h3>
-    <p>${boughtN === 1 ? 'מוצר אחד יסומן' : boughtN + ' מוצרים יסומנו'} כ"נקנו" ויירדו למטה עם קו.${missing.length ? ` ${missing.length === 1 ? 'המוצר שסימנתם "לא נקנה" יישאר' : missing.length + ' מוצרים שסימנתם "לא נקנה" יישארו'} לפעם הבאה: ${missing.map(x=>esc(x.name)).join(', ')}.` : ''}</p>
+    <p>${boughtN === 1 ? 'מוצר אחד יימחק' : boughtN + ' מוצרים יימחקו'} מהרשימה.${missing.length ? ` ${missing.length === 1 ? 'המוצר שסימנתם "לא נקנה" יישאר' : missing.length + ' מוצרים שסימנתם "לא נקנה" יישארו'} לפעם הבאה: ${missing.map(x=>esc(x.name)).join(', ')}.` : ''}</p>
     <div class="stack">
       <button type="button" class="btn btn-primary btn-block" id="f-ok"><svg class="i"><use href="#i-check"/></svg>כן, סיימתי</button>
       <button type="button" class="btn btn-block" id="f-cancel">עוד לא, חזרה לרשימה</button>
@@ -963,8 +964,8 @@ function finishShopping(){
   const before = LIST.items.map(x => ({...x})), lid = LIST.id;
   const bought = LIST.items.filter(x => !x.miss && !x.done).length, left = LIST.items.filter(x => x.miss && !x.done);
   // רגילים שנקנו נמחקים, קבועים שנקנו נשארים עם קו, מה שלא נמצא חוזר לרשימה
-  const t = Date.now();
-  LIST.items.forEach(x => { if(!x.miss && !x.done){ x.done = true; x.bought = t; } x.miss = false; });
+  rememberLocal(LIST.items.filter(x => !x.miss && !x.done));
+  LIST.items = LIST.items.filter(x => x.miss && !x.done); LIST.items.forEach(x => { x.miss = false; });
   renderList();
   sync(api(`/api/lists/${lid}/finish`, {}));
   toast(left.length ? `${bought} נקנו · ${left.length} נשארו ברשימה` : 'כל הכבוד! הכול נקנה',
@@ -1010,10 +1011,58 @@ function openQty(x){
 
 /* ===== הוספה: כותבים, Enter, וזה נכנס לרשימה ===== */
 const addInput = document.getElementById('add-input');
+const suggBox = document.getElementById('sugg');
+let SUGG = [], SUGG_I = -1;
 onSubmit('form-add', () => {
+  if(SUGG_I >= 0 && SUGG[SUGG_I]) return pickSugg(SUGG[SUGG_I]);
   if(addInput.value.trim()) addItems(addInput.value);
-  addInput.value = ''; addInput.focus();
+  addInput.value = ''; addInput.focus(); closeSugg();
 });
+
+/* ===== השלמה אוטומטית ממאגר נסתר של כל מה שנקנה בעבר ברשימה ===== */
+function rememberLocal(arr){
+  if(!LIST) return; LIST.history = LIST.history || [];
+  arr.forEach(x => { const h = LIST.history.find(y => y.name === x.name); if(h) h.count = (h.count||1) + 1; else LIST.history.push({name: x.name, cat: x.cat, count: 1}); });
+}
+const lastPart = () => { const v = addInput.value, i = Math.max(v.lastIndexOf(','), v.lastIndexOf('،')); return {head: i >= 0 ? v.slice(0, i+1) + ' ' : '', part: v.slice(i+1)}; };
+function updateSugg(){
+  const {part} = lastPart(), q = parseEntry(part).name;
+  if(!LIST || !q){ closeSugg(); return; }
+  const key = plain(q.toLowerCase()), onList = new Set(LIST.items.filter(x => !x.done).map(x => x.name));
+  const scored = [];
+  (LIST.history || []).forEach(h => {
+    if(onList.has(h.name)) return;
+    const n = plain(h.name.toLowerCase());
+    const pos = n.startsWith(key) ? 0 : n.split(' ').some(w => w.startsWith(key)) ? 1 : n.includes(key) ? 2 : -1;
+    if(pos >= 0 && n !== key) scored.push({h, pos});
+  });
+  scored.sort((a,b) => a.pos - b.pos || (b.h.count||0) - (a.h.count||0));
+  SUGG = scored.slice(0, 6).map(s => s.h.name); SUGG_I = -1;
+  if(!SUGG.length){ closeSugg(); return; }
+  suggBox.innerHTML = SUGG.map((n,i) => `<li role="presentation"><button type="button" role="option" id="sg-${i}" data-i="${i}"><svg class="i"><use href="#i-repeat"/></svg><span>${esc(n)}</span></button></li>`).join('');
+  suggBox.hidden = false; addInput.setAttribute('aria-expanded', 'true');
+}
+function closeSugg(){ SUGG = []; SUGG_I = -1; suggBox.hidden = true; suggBox.innerHTML = ''; addInput.setAttribute('aria-expanded', 'false'); addInput.removeAttribute('aria-activedescendant'); }
+function pickSugg(name){
+  const {head, part} = lastPart(), e = parseEntry(part);
+  addItems(head + (e.explicit ? e.qty + ' ' : '') + name);
+  addInput.value = ''; addInput.focus(); closeSugg();
+}
+addInput.addEventListener('input', updateSugg);
+addInput.addEventListener('focus', updateSugg);
+addInput.addEventListener('blur', () => setTimeout(closeSugg, 150));
+addInput.addEventListener('keydown', e => {
+  if(suggBox.hidden) return;
+  if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+    e.preventDefault(); const n = SUGG.length;
+    SUGG_I = e.key === 'ArrowDown' ? (SUGG_I + 1 >= n ? -1 : SUGG_I + 1) : (SUGG_I - 1 < -1 ? n - 1 : SUGG_I - 1);
+    [...suggBox.querySelectorAll('button')].forEach((b,i) => b.classList.toggle('on', i === SUGG_I));
+    SUGG_I >= 0 ? addInput.setAttribute('aria-activedescendant', 'sg-' + SUGG_I) : addInput.removeAttribute('aria-activedescendant');
+  }
+  if(e.key === 'Escape') closeSugg();
+});
+suggBox.addEventListener('pointerdown', e => e.preventDefault());   // שהשדה לא יאבד פוקוס
+suggBox.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if(b) pickSugg(SUGG[+b.dataset.i]); });
 
 /* ===== שיתוף הרשימה ===== */
 document.getElementById('btn-invite').onclick = () => {

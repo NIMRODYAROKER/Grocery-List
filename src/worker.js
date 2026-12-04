@@ -122,6 +122,9 @@ export class GroceryDB extends DurableObject {
     if (!icols.includes('bought')) this.sql.exec('ALTER TABLE items ADD COLUMN bought INTEGER NOT NULL DEFAULT 0');
     // המנגנון התהפך: מסמנים מה שנקנה, לא מה שלא נקנה. סימוני "לא נקנה" ישנים מתאפסים
     this.sql.exec('UPDATE items SET miss = 0 WHERE miss = 1');
+    // אין יותר רשימת "נקנו": מוצרים שנקנו עוברים למאגר הנסתר (history) ונמחקים מהרשימה
+    this.sql.exec("INSERT INTO history (list_id, name, cat, count, last) SELECT list_id, name, cat, 1, CASE WHEN bought > 0 THEN bought ELSE created END FROM items WHERE done = 1 ON CONFLICT(list_id, name) DO NOTHING");
+    this.sql.exec('DELETE FROM items WHERE done = 1');
     if (!this.q('PRAGMA table_info(users)').some(c => c.name === 'email')) this.sql.exec('ALTER TABLE users ADD COLUMN email TEXT');
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email)');
     // יומן אבטחה: ניסיונות כניסה כושלים ונעילות
@@ -181,7 +184,7 @@ export class GroceryDB extends DurableObject {
   items(lid) { return this.q('SELECT id, name, qty, cat, by_user AS "by", miss, fixed, done, bought, created FROM items WHERE list_id = ? ORDER BY created DESC', lid).map(x => ({ ...x, miss: !!x.miss, fixed: !!x.fixed, done: !!x.done })); }
   listFull(l) {
     return { id: l.id, name: l.name, code: l.code, updated: l.updated, members: this.members(l.id), items: this.items(l.id),
-      history: this.q('SELECT name, cat FROM history WHERE list_id = ?', l.id) };
+      history: this.q('SELECT name, cat, count FROM history WHERE list_id = ? ORDER BY count DESC, last DESC LIMIT 800', l.id) };
   }
   home(me) {
     let lists = this.q('SELECT l.* FROM lists l JOIN members m ON m.list_id = l.id WHERE m.user_id = ? ORDER BY l.created', me.id);
@@ -193,6 +196,10 @@ export class GroceryDB extends DurableObject {
   deleteList(lid) {
     for (const t of ['items', 'members', 'history']) this.sql.exec(`DELETE FROM ${t} WHERE list_id = ?`, lid);
     this.sql.exec('DELETE FROM lists WHERE id = ?', lid);
+  }
+  // מוצר שנקנה נכנס למאגר הנסתר של הרשימה (בשביל השלמה אוטומטית)
+  remember(lid, name, cat, now) {
+    this.sql.exec('INSERT INTO history (list_id, name, cat, count, last) VALUES (?, ?, ?, 1, ?) ON CONFLICT(list_id, name) DO UPDATE SET count = count + 1, cat = excluded.cat, last = excluded.last', lid, name, cat, now);
   }
   addItems(lid, uid, arr) {
     const now = Date.now();
@@ -342,10 +349,9 @@ export class GroceryDB extends DurableObject {
       }
       if (act === 'finish' && method === 'POST') {
         const now = Date.now();
-        for (const x of this.q('SELECT name, cat FROM items WHERE list_id = ? AND miss = 0 AND done = 0', lid))
-          this.sql.exec('INSERT INTO history (list_id, name, cat, count, last) VALUES (?, ?, ?, 1, ?) ON CONFLICT(list_id, name) DO UPDATE SET count = count + 1, cat = excluded.cat, last = excluded.last', lid, x.name, x.cat, now);
-        // כל מה שנקנה נשאר ברשימה עם קו (מחזירים בכפתור או כשכותבים אותו שוב); מה שלא נמצא נשאר לקנייה הבאה
-        this.sql.exec('UPDATE items SET done = 1, bought = ? WHERE list_id = ? AND miss = 0 AND done = 0', now, lid);
+        for (const x of this.q('SELECT name, cat FROM items WHERE list_id = ? AND miss = 0 AND done = 0', lid)) this.remember(lid, x.name, x.cat, now);
+        // כל מה שנקנה נמחק מהרשימה (ונשמר במאגר הנסתר); מה שלא נמצא נשאר לקנייה הבאה
+        this.sql.exec('DELETE FROM items WHERE list_id = ? AND miss = 0', lid);
         this.sql.exec('UPDATE items SET miss = 0 WHERE list_id = ?', lid);
         this.touch(lid);
         return json(this.listFull(l));
@@ -358,7 +364,7 @@ export class GroceryDB extends DurableObject {
       if (m[2] === 'miss') this.sql.exec('UPDATE items SET miss = ? WHERE id = ?', body.miss ? 1 : 0, it.id);
       else if (m[2] === 'qty') this.sql.exec('UPDATE items SET qty = ? WHERE id = ?', Math.max(1, Math.min(99, parseInt(body.qty) || 1)), it.id);
       else if (m[2] === 'fixed') this.sql.exec('UPDATE items SET fixed = ? WHERE id = ?', body.fixed ? 1 : 0, it.id);
-      else if (m[2] === 'buy') this.sql.exec('UPDATE items SET done = 1, miss = 0, bought = ? WHERE id = ?', Date.now(), it.id);
+      else if (m[2] === 'buy') { this.remember(it.list_id, it.name, it.cat, Date.now()); this.sql.exec('DELETE FROM items WHERE id = ?', it.id); }
       else if (m[2] === 'back') this.sql.exec('UPDATE items SET done = 0, miss = 0, qty = 1 WHERE id = ?', it.id);
       else this.sql.exec('DELETE FROM items WHERE id = ?', it.id);
       this.touch(l.id);
